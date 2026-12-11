@@ -1,6 +1,9 @@
-use crate::questions::{load_question_bank, pick_game_questions, Question};
+use crate::questions::{load_question_bank_external, pick_game_questions, LoadedBank, Question};
+use crate::sound::{SoundCue, SoundEngine};
+use crate::themes::{AppSettings, ThemeKind};
 use rand::seq::SliceRandom;
 use rand::Rng;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub const PRIZE_LADDER: [u32; 15] = [
@@ -24,7 +27,7 @@ pub const PRIZE_LADDER: [u32; 15] = [
 /// 0-based indices of guaranteed safe-haven milestones (5 000 ₽ and 100 000 ₽).
 pub const SAFE_HAVENS: [usize; 2] = [4, 9];
 
-pub const LOCK_REVEAL_DELAY: Duration = Duration::from_millis(1050);
+pub const LOCK_REVEAL_DELAY: Duration = Duration::from_millis(1000);
 
 pub const OPTION_LABELS: [&str; 4] = ["A", "B", "C", "D"];
 
@@ -57,25 +60,19 @@ pub struct FriendHint {
     pub confidence_pct: u8,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Lifelines {
     pub fifty_fifty_used: bool,
     pub audience_used: bool,
     pub phone_used: bool,
 }
 
-impl Default for Lifelines {
-    fn default() -> Self {
-        Self {
-            fifty_fifty_used: false,
-            audience_used: false,
-            phone_used: false,
-        }
-    }
-}
-
 pub struct GameState {
     pub bank: Vec<Question>,
+    pub bank_path: Option<PathBuf>,
+    pub bank_status: String,
+    pub settings: AppSettings,
+    pub sound: SoundEngine,
     pub screen: Screen,
     pub questions: Vec<Question>,
     pub current_index: usize,
@@ -87,16 +84,23 @@ pub struct GameState {
     pub outcome: Option<Outcome>,
     pub final_prize: u32,
     pub answered_correctly_in_run: usize,
-    // Session statistics
-    pub games_played: u32,
-    pub best_prize: u32,
 }
 
 impl GameState {
     pub fn new() -> Self {
-        let bank = load_question_bank();
+        let loaded = load_question_bank_external();
+        let settings = AppSettings::load();
+        let sound = SoundEngine::new(settings.sound_enabled);
+        Self::from_loaded(loaded, settings, sound)
+    }
+
+    fn from_loaded(loaded: LoadedBank, settings: AppSettings, sound: SoundEngine) -> Self {
         Self {
-            bank,
+            bank: loaded.questions,
+            bank_path: loaded.source_path,
+            bank_status: loaded.status_note,
+            settings,
+            sound,
             screen: Screen::Start,
             questions: Vec::new(),
             current_index: 0,
@@ -108,8 +112,27 @@ impl GameState {
             outcome: None,
             final_prize: 0,
             answered_correctly_in_run: 0,
-            games_played: 0,
-            best_prize: 0,
+        }
+    }
+
+    pub fn reload_questions(&mut self) {
+        let loaded = load_question_bank_external();
+        self.bank = loaded.questions;
+        self.bank_path = loaded.source_path;
+        self.bank_status = loaded.status_note;
+    }
+
+    pub fn set_theme(&mut self, theme: ThemeKind) {
+        self.settings.theme = theme;
+        self.settings.save();
+    }
+
+    pub fn toggle_sound(&mut self) {
+        self.sound.enabled = !self.sound.enabled;
+        self.settings.sound_enabled = self.sound.enabled;
+        self.settings.save();
+        if self.sound.enabled {
+            self.sound.play(SoundCue::Lifeline);
         }
     }
 
@@ -126,13 +149,13 @@ impl GameState {
         self.final_prize = 0;
         self.answered_correctly_in_run = 0;
         self.screen = Screen::Playing;
+        self.sound.play(SoundCue::Start);
     }
 
     pub fn current_question(&self) -> Option<&Question> {
         self.questions.get(self.current_index)
     }
 
-    /// Money already won from previous questions in the current run.
     pub fn current_secured_walkaway(&self) -> u32 {
         if self.answered_correctly_in_run == 0 {
             0
@@ -141,7 +164,6 @@ impl GameState {
         }
     }
 
-    /// Guaranteed safe-haven amount if the player answers wrong now.
     pub fn guaranteed_prize(&self) -> u32 {
         let mut guaranteed = 0;
         for &safe_idx in &SAFE_HAVENS {
@@ -163,10 +185,9 @@ impl GameState {
             chosen: idx,
             locked_at: Instant::now(),
         };
+        self.sound.play(SoundCue::Lock);
     }
 
-    /// Advances the lock-in timer if enough time has elapsed.
-    /// Returns true if a repaint should be scheduled soon.
     pub fn tick(&mut self) -> bool {
         if let AnswerPhase::Locked { chosen, locked_at } = self.phase {
             if locked_at.elapsed() >= LOCK_REVEAL_DELAY {
@@ -174,9 +195,15 @@ impl GameState {
                     .current_question()
                     .map(|q| q.correct == chosen)
                     .unwrap_or(false);
+                self.settings.total_answered += 1;
                 if is_correct {
                     self.answered_correctly_in_run = self.current_index + 1;
+                    self.settings.total_correct += 1;
+                    self.sound.play(SoundCue::Correct);
+                } else {
+                    self.sound.play(SoundCue::Wrong);
                 }
+                self.settings.save();
                 self.phase = AnswerPhase::Revealed { chosen, is_correct };
                 return false;
             }
@@ -198,6 +225,7 @@ impl GameState {
 
         if self.current_index + 1 >= self.questions.len() {
             let grand = *PRIZE_LADDER.last().unwrap_or(&3_000_000);
+            self.sound.play(SoundCue::Victory);
             self.finish_game(Outcome::WonGrandPrize, grand);
         } else {
             self.current_index += 1;
@@ -216,16 +244,18 @@ impl GameState {
         if prize == 0 {
             return;
         }
+        self.sound.play(SoundCue::Victory);
         self.finish_game(Outcome::WalkedAway, prize);
     }
 
     fn finish_game(&mut self, outcome: Outcome, prize: u32) {
         self.outcome = Some(outcome);
         self.final_prize = prize;
-        self.games_played += 1;
-        if prize > self.best_prize {
-            self.best_prize = prize;
+        self.settings.games_played += 1;
+        if prize > self.settings.best_prize {
+            self.settings.best_prize = prize;
         }
+        self.settings.save();
         self.screen = Screen::GameOver;
     }
 
@@ -243,6 +273,7 @@ impl GameState {
             self.eliminated[idx] = true;
         }
         self.lifelines.fifty_fifty_used = true;
+        self.sound.play(SoundCue::Lifeline);
     }
 
     pub fn use_audience_poll(&mut self) {
@@ -255,7 +286,6 @@ impl GameState {
         let mut rng = rand::thread_rng();
         let active: Vec<usize> = (0..4).filter(|&i| !self.eliminated[i]).collect();
 
-        // Higher accuracy on easy questions, more uncertainty on hard questions
         let correct_share: u8 = match q.difficulty {
             1 => rng.gen_range(62..=84),
             2 => rng.gen_range(46..=68),
@@ -280,6 +310,7 @@ impl GameState {
 
         self.audience_poll = Some(votes);
         self.lifelines.audience_used = true;
+        self.sound.play(SoundCue::Lifeline);
     }
 
     pub fn use_phone_friend(&mut self) {
@@ -320,25 +351,30 @@ impl GameState {
             rng.gen_range(55..=80)
         };
 
-        let friends = ["Алексей (Senior Dev)", "Мария (Тимлид)", "Дмитрий (Алгоритмист)", "Ольга (Архитектор)"];
+        let friends = [
+            "Алексей (бэкенд)",
+            "Мария (тимлид)",
+            "Дмитрий (алгоритмы)",
+            "Ольга (архитектор)",
+        ];
         let friend_name = (*friends.choose(&mut rng).unwrap_or(&friends[0])).to_string();
         let letter = OPTION_LABELS[suggested];
         let option_text = &q.options[suggested];
 
         let message = if confidence >= 85 {
             let templates = [
-                format!("«Привет! Это точно вариант {letter} («{option_text}»). Я на {confidence}% уверен!»"),
-                format!("«Да тут без сомнений — {letter} («{option_text}»), отвечаю, уверен на {confidence}%!»"),
-                format!("«Слушай, я это отлично знаю: точно {letter} («{option_text}»). Уверенность {confidence}%!»"),
+                format!("«Привет! Тут точно {letter} («{option_text}»). Уверен на {confidence}%.»"),
+                format!("«Без сомнений, это {letter} («{option_text}»), даю {confidence}%!»"),
+                format!("«Недавно с этим сталкивался: точно {letter} («{option_text}»). Уверен на {confidence}%.»"),
             ];
             templates.choose(&mut rng).unwrap().clone()
         } else if confidence >= 70 {
             format!(
-                "«Хм, интересный вопрос... Я бы выбрал {letter} («{option_text}»), уверенность около {confidence}%.»"
+                "«Похоже на {letter} («{option_text}»). Не на сто процентов, где-то {confidence}%.»"
             )
         } else {
             format!(
-                "«Сложновато на ходу, но мне кажется, это {letter} («{option_text}»). Уверенность примерно {confidence}%.»"
+                "«Сходу тяжело сказать, но я бы ткнул в {letter} («{option_text}»). Где-то {confidence}%.»"
             )
         };
 
@@ -349,6 +385,7 @@ impl GameState {
             confidence_pct: confidence,
         });
         self.lifelines.phone_used = true;
+        self.sound.play(SoundCue::Lifeline);
     }
 }
 
@@ -369,6 +406,18 @@ pub fn format_rubles(amount: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::questions::load_embedded_bank;
+
+    fn test_game() -> GameState {
+        let loaded = LoadedBank {
+            questions: load_embedded_bank(),
+            source_path: None,
+            status_note: "test".to_string(),
+        };
+        let mut settings = AppSettings::default();
+        settings.sound_enabled = false;
+        GameState::from_loaded(loaded, settings, SoundEngine::new(false))
+    }
 
     #[test]
     fn format_rubles_inserts_spaces() {
@@ -381,7 +430,7 @@ mod tests {
 
     #[test]
     fn fifty_fifty_eliminates_two_wrong_answers() {
-        let mut game = GameState::new();
+        let mut game = test_game();
         game.start_new_game();
         let correct = game.current_question().unwrap().correct;
         game.use_fifty_fifty();
@@ -393,7 +442,7 @@ mod tests {
 
     #[test]
     fn audience_poll_sums_to_100() {
-        let mut game = GameState::new();
+        let mut game = test_game();
         game.start_new_game();
         game.use_fifty_fifty();
         game.use_audience_poll();
@@ -410,7 +459,7 @@ mod tests {
 
     #[test]
     fn safe_havens_protect_winnings() {
-        let mut game = GameState::new();
+        let mut game = test_game();
         game.start_new_game();
         assert_eq!(game.guaranteed_prize(), 0);
 

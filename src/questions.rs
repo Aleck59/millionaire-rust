@@ -1,8 +1,9 @@
 use rand::seq::SliceRandom;
 use rand::Rng;
 use serde::Deserialize;
+use std::path::PathBuf;
 
-const QUESTIONS_JSON: &str = include_str!("../data/questions.json");
+pub const EMBEDDED_QUESTIONS_JSON: &str = include_str!("../data/questions.json");
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Question {
@@ -13,6 +14,13 @@ pub struct Question {
     pub options: [String; 4],
     pub correct: usize,
     pub explanation: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedBank {
+    pub questions: Vec<Question>,
+    pub source_path: Option<PathBuf>,
+    pub status_note: String,
 }
 
 impl Question {
@@ -40,20 +48,117 @@ impl Question {
     }
 }
 
-pub fn load_question_bank() -> Vec<Question> {
-    serde_json::from_str(QUESTIONS_JSON).expect("Embedded questions.json must be valid JSON")
+pub fn load_embedded_bank() -> Vec<Question> {
+    serde_json::from_str(EMBEDDED_QUESTIONS_JSON)
+        .expect("Embedded questions.json must be valid JSON")
+}
+
+/// Searches for an external `questions.json` file (next to the exe, in `./data/`,
+/// or in `%APPDATA%\MillionaireProgramming\questions.json`).
+/// If none exists yet, exports the default bank to a writable location so the user
+/// can edit or expand questions anytime, and falls back to the built-in bank on error.
+pub fn load_question_bank_external() -> LoadedBank {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("questions.json"));
+            candidates.push(dir.join("data").join("questions.json"));
+        }
+    }
+    candidates.push(PathBuf::from("questions.json"));
+    candidates.push(PathBuf::from("data").join("questions.json"));
+
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        candidates.push(
+            PathBuf::from(appdata)
+                .join("MillionaireProgramming")
+                .join("questions.json"),
+        );
+    }
+
+    for path in &candidates {
+        if path.is_file() {
+            match std::fs::read_to_string(path)
+                .ok()
+                .and_then(|txt| serde_json::from_str::<Vec<Question>>(&txt).ok())
+            {
+                Some(qs) if qs.len() >= 15 && qs.iter().all(|q| q.correct < 4) => {
+                    return LoadedBank {
+                        questions: qs,
+                        source_path: Some(path.clone()),
+                        status_note: format!("Файл: {}", path.display()),
+                    };
+                }
+                _ => {
+                    return LoadedBank {
+                        questions: load_embedded_bank(),
+                        source_path: Some(path.clone()),
+                        status_note: format!(
+                            "Ошибка чтения {} — загружена встроенная база",
+                            path.display()
+                        ),
+                    };
+                }
+            }
+        }
+    }
+
+    // No external file found: write default questions.json to AppData so the user can edit it
+    let exported = export_default_questions_file();
+    let note = match &exported {
+        Some(p) => format!("Создан файл: {}", p.display()),
+        None => "Встроенная база".to_string(),
+    };
+    LoadedBank {
+        questions: load_embedded_bank(),
+        source_path: exported,
+        status_note: note,
+    }
+}
+
+fn export_default_questions_file() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let next_to_exe = dir.join("questions.json");
+            if std::fs::write(&next_to_exe, EMBEDDED_QUESTIONS_JSON).is_ok() {
+                return Some(next_to_exe);
+            }
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let dir = PathBuf::from(appdata).join("MillionaireProgramming");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let p = dir.join("questions.json");
+            if std::fs::write(&p, EMBEDDED_QUESTIONS_JSON).is_ok() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 /// Selects 15 questions for a single Millionaire session:
-/// 5 easy (difficulty 1), 5 medium (difficulty 2), 5 hard (difficulty 3),
-/// with randomized order within each tier and shuffled answer choices.
+/// 5 easy (difficulty 1), 5 medium (difficulty 2), 5 hard (difficulty 3).
+/// If a custom external file has fewer than 5 in a tier, fills remaining slots
+/// from unused questions in the bank so custom files always work cleanly.
 pub fn pick_game_questions<R: Rng + ?Sized>(bank: &[Question], rng: &mut R) -> Vec<Question> {
     let mut selected = Vec::with_capacity(15);
+    let mut used_ids = std::collections::HashSet::new();
 
     for diff in 1..=3 {
         let mut pool: Vec<&Question> = bank.iter().filter(|q| q.difficulty == diff).collect();
         pool.shuffle(rng);
         for q in pool.into_iter().take(5) {
+            used_ids.insert(q.id);
+            selected.push(q.with_shuffled_options(rng));
+        }
+    }
+
+    if selected.len() < 15 {
+        let mut rest: Vec<&Question> = bank.iter().filter(|q| !used_ids.contains(&q.id)).collect();
+        rest.shuffle(rng);
+        for q in rest.into_iter().take(15 - selected.len()) {
             selected.push(q.with_shuffled_options(rng));
         }
     }
@@ -68,7 +173,7 @@ mod tests {
 
     #[test]
     fn bank_has_exactly_400_valid_unique_questions() {
-        let bank = load_question_bank();
+        let bank = load_embedded_bank();
         assert_eq!(bank.len(), 400, "Question bank must contain exactly 400 questions");
 
         let mut ids = HashSet::new();
@@ -106,7 +211,7 @@ mod tests {
 
     #[test]
     fn pick_game_questions_returns_15_ordered_by_difficulty() {
-        let bank = load_question_bank();
+        let bank = load_embedded_bank();
         let mut rng = rand::thread_rng();
         let session = pick_game_questions(&bank, &mut rng);
 

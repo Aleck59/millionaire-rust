@@ -2,6 +2,8 @@
 
 mod game;
 mod questions;
+mod sound;
+mod themes;
 mod ui;
 
 use eframe::egui;
@@ -10,15 +12,15 @@ fn main() -> eframe::Result {
     let icon = build_window_icon();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Кто хочет стать миллионером: Базовое программирование")
-            .with_inner_size([1120.0, 720.0])
+            .with_title("Кто хочет стать миллионером: Программирование")
+            .with_inner_size([1140.0, 740.0])
             .with_min_inner_size([920.0, 620.0])
             .with_icon(icon),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Кто хочет стать миллионером: Базовое программирование",
+        "Кто хочет стать миллионером: Программирование",
         options,
         Box::new(|cc| Ok(Box::new(ui::MillionaireApp::new(cc)))),
     )
@@ -40,16 +42,12 @@ fn build_window_icon() -> egui::IconData {
             let (r, g, b, a) = if dist > 30.5 {
                 (0, 0, 0, 0)
             } else if dist > 26.5 {
-                // Outer gold ring
                 (245, 197, 66, 255)
             } else if (diamond - 16.0).abs() < 2.2 {
-                // Inner gold diamond
                 (245, 197, 66, 255)
             } else if diamond < 16.0 {
-                // Deep royal blue core
                 (22, 46, 118, 255)
             } else {
-                // Midnight blue background
                 (10, 20, 52, 255)
             };
 
