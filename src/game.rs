@@ -295,9 +295,9 @@ impl GameState {
             .collect();
 
         let accuracy_chance = match q.difficulty {
-            1 => 0.90,
-            2 => 0.78,
-            _ => 0.65,
+            1 => 0.82,
+            2 => 0.70,
+            _ => 0.58,
         };
 
         let picks_correct = rng.gen_bool(accuracy_chance) || active_wrong.is_empty();
@@ -307,10 +307,17 @@ impl GameState {
             *active_wrong.choose(&mut rng).unwrap_or(&q.correct)
         };
 
-        let confidence: u8 = match q.difficulty {
-            1 => rng.gen_range(85..=98),
-            2 => rng.gen_range(70..=88),
-            _ => rng.gen_range(55..=78),
+        // Even when the friend is wrong, ~45% of the time they sound very confident!
+        let confidence: u8 = if picks_correct {
+            match q.difficulty {
+                1 => rng.gen_range(85..=98),
+                2 => rng.gen_range(72..=92),
+                _ => rng.gen_range(58..=85),
+            }
+        } else if rng.gen_bool(0.45) {
+            rng.gen_range(86..=97)
+        } else {
+            rng.gen_range(55..=80)
         };
 
         let friends = ["Алексей (Senior Dev)", "Мария (Тимлид)", "Дмитрий (Алгоритмист)", "Ольга (Архитектор)"];
@@ -319,9 +326,12 @@ impl GameState {
         let option_text = &q.options[suggested];
 
         let message = if confidence >= 85 {
-            format!(
-                "«Привет! Это точно вариант {letter} («{option_text}»). Я почти на {confidence}% уверен!»"
-            )
+            let templates = [
+                format!("«Привет! Это точно вариант {letter} («{option_text}»). Я на {confidence}% уверен!»"),
+                format!("«Да тут без сомнений — {letter} («{option_text}»), отвечаю, уверен на {confidence}%!»"),
+                format!("«Слушай, я это отлично знаю: точно {letter} («{option_text}»). Уверенность {confidence}%!»"),
+            ];
+            templates.choose(&mut rng).unwrap().clone()
         } else if confidence >= 70 {
             format!(
                 "«Хм, интересный вопрос... Я бы выбрал {letter} («{option_text}»), уверенность около {confidence}%.»"
