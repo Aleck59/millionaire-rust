@@ -1,6 +1,6 @@
 [package]
 name = "millionaire-rust"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 authors = ["Aleck59"]
 description = "Кто хочет стать миллионером: Базовое программирование (GUI-игра на Rust)"
