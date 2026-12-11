@@ -1,5 +1,5 @@
 #define MyAppName "Кто хочет стать миллионером - Программирование"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Aleck59"
 #define MyAppExeName "millionaire-rust.exe"
 
