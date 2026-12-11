@@ -67,9 +67,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn bank_has_exactly_100_valid_unique_questions() {
+    fn bank_has_exactly_200_valid_unique_questions() {
         let bank = load_question_bank();
-        assert_eq!(bank.len(), 100, "Question bank must contain exactly 100 questions");
+        assert_eq!(bank.len(), 200, "Question bank must contain exactly 200 questions");
 
         let mut ids = HashSet::new();
         let mut texts = HashSet::new();
@@ -99,9 +99,9 @@ mod tests {
             by_diff[q.difficulty as usize] += 1;
         }
 
-        assert!(by_diff[1] >= 30, "Need >=30 easy questions, got {}", by_diff[1]);
-        assert!(by_diff[2] >= 30, "Need >=30 medium questions, got {}", by_diff[2]);
-        assert!(by_diff[3] >= 30, "Need >=30 hard questions, got {}", by_diff[3]);
+        assert!(by_diff[1] >= 60, "Need >=60 easy questions, got {}", by_diff[1]);
+        assert!(by_diff[2] >= 60, "Need >=60 medium questions, got {}", by_diff[2]);
+        assert!(by_diff[3] >= 60, "Need >=60 hard questions, got {}", by_diff[3]);
     }
 
     #[test]
